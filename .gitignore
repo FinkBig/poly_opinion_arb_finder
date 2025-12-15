@@ -1,0 +1,6 @@
+# Ignore local secrets and artifacts
+.env
+setup_env.sh
+arbs.csv
+__pycache__/
+*.pyc
