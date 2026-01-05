@@ -1,6 +1,11 @@
 # Ignore local secrets and artifacts
 .env
 setup_env.sh
+
+# Generated output
 arbs.csv
+dashboard.html
+
+# Python
 __pycache__/
 *.pyc

@@ -15,8 +15,15 @@ pip install -r requirements.txt
 # Configure API key (creates .env file)
 ./setup_env.sh
 
-# Run the scanner
+# Run the scanner (one-time)
 python arbitrage_scanner.py
+
+# Generate static dashboard (after running scanner)
+python dashboard.py
+
+# Run LIVE dashboard (auto-refreshes every 20s)
+python live_dashboard.py
+# Then open http://localhost:5050
 ```
 
 ## Architecture
@@ -36,14 +43,39 @@ Single-file Python application (`arbitrage_scanner.py`) with this flow:
 - `MAX_DEPTH_USDC` - Max orderbook depth to consider per leg (default: 1000)
 - `OPINION_RATE_LIMIT_DELAY` - Delay between Opinion API calls (default: 0.07s)
 
+## Fee Configuration
+
+- **Polymarket**: 0% trading fees
+- **Opinion.Trade**: 0-2% taker-only fees, formula: `topic_rate × price × (1-price)`, min $0.50
+  - `OPINION_BASE_TOPIC_RATE` - Base fee rate (default: 0.08 / 8%)
+  - `OPINION_MIN_FEE_USD` - Minimum fee per trade (default: $0.50)
+
 ## API Endpoints Used
 
 - Opinion.Trade: `https://proxy.opinion.trade:8443/openapi` (requires API key in `.env`)
 - Polymarket Gamma: `https://gamma-api.polymarket.com/events`
 - Polymarket CLOB: `https://clob.polymarket.com/book`
 
-## Arbitrage Logic
+## Arbitrage Strategies
 
-**Binary markets**: Compare two hedged paths (buy Opinion Yes + Poly No vs buy Poly Yes + Opinion No), report the better one if ROI > threshold.
+**Binary markets**: Compare two hedged paths (buy Opinion Yes + Poly No vs buy Poly Yes + Opinion No), including Opinion fees in ROI calculation.
 
-**Multi-outcome markets**: Check if sum of all ask prices on a single venue is < 1.0 (surebet by buying every outcome).
+**Multi-outcome markets** (3 strategies checked):
+1. **Single-venue Opinion**: Buy all outcomes on Opinion if sum < 1.0 (includes fees)
+2. **Single-venue Polymarket**: Buy all outcomes on Polymarket if sum < 1.0 (no fees)
+3. **Cross-venue**: Match outcomes across venues, buy each at cheaper venue, report if combined cost < 1.0
+
+## Mutual Exclusivity Detection
+
+Multi-outcome surebets only work when outcomes are **mutually exclusive** (exactly one wins). The scanner filters out non-exclusive patterns:
+
+**Rejected (non-exclusive):**
+- Nested time windows: `"March 31, 2026"`, `"June 30, 2026"` - both could pay if event happens early
+- Cumulative thresholds: `"$200M"`, `"$400M"`, `"$600M"` - higher values include lower ones
+- "By/before" dates: `"by Q1"`, `"by Q2"` - cumulative deadlines
+
+**Accepted (exclusive):**
+- Discrete choices: `"Team A"`, `"Team B"`, `"Team C"` - exactly one winner
+- Non-overlapping ranges: `"$0-$50k"`, `"$50k-$100k"` - mutually exclusive buckets
+
+See `are_outcomes_mutually_exclusive()` for detection logic.

@@ -1,6 +1,6 @@
-# Polymarket/Opinion.Trade Arbitrage Scanner (MVP, Dec 2025)
+# Polymarket/Opinion.Trade Arbitrage Scanner
 
-A Python script that scans both **Polymarket** and **Opinion.Trade** for matching markets and detects **risk-free arbitrage** opportunities using **direct HTTP requests** (no SDKs).
+A Python application that scans both **Polymarket** and **Opinion.Trade** for matching markets and detects **risk-free arbitrage** opportunities using **direct HTTP requests** (no SDKs).
 
 ## Key Features
 
@@ -10,12 +10,16 @@ A Python script that scans both **Polymarket** and **Opinion.Trade** for matchin
 - ✅ **Binary & Multi‑Outcome Support**
   - **Binary**: Yes/No markets on both venues
   - **Multi‑outcome**: categorical / multi‑outcome events (e.g. "Who will win?", "Which asset will be higher?", etc.)
+- ✅ **Fee-Aware Calculations** – Accounts for Opinion.Trade's 0-2% taker fees in ROI calculations (Polymarket has 0% fees)
+- ✅ **Mutual Exclusivity Detection** – Filters out false positives from non-exclusive outcomes (nested time windows, cumulative thresholds)
 - ✅ **Event‑level Matching** – Groups Polymarket markets by `event.id` and Opinion by `marketId`, then matches events cross‑exchange by normalized titles using `rapidfuzz`.
 - ✅ **Fuzzy Matching** – Uses `rapidfuzz.process.extractOne` + `fuzz.token_set_ratio` with a configurable threshold to map similar event titles across sites.
 - ✅ **Real‑time Orderbook Analysis** – Pulls live CLOB orderbooks and Opinion token orderbooks; computes effective best‑ask and depth (USDC) up to a configurable `MAX_DEPTH_USDC`.
 - ✅ **Buy‑Only Arbitrage Logic** – Fully respects the constraint that you can only **buy** Yes/No tokens (no naked short selling).
 - ✅ **Multi‑Outcome SureBets** – Detects cases where the **sum of all ask prices** for an event on a single venue is **< 1.0**, allowing a pure buy‑side surebet.
+- ✅ **Cross-Venue Multi-Outcome** – Finds opportunities by buying each outcome at the cheaper venue across both exchanges.
 - ✅ **Rate Limiting & Retries** – Uses `tenacity` with exponential backoff and a small per‑request delay to respect API limits.
+- ✅ **Live Dashboard** – Auto-refreshing web dashboard with configurable refresh interval and ROI threshold.
 - ✅ **CSV Export + Pretty Console Output** – Results are printed as a formatted table and persisted to `arbs.csv`.
 
 ## Current Arbitrage Logic
@@ -83,12 +87,18 @@ For matched **multi‑outcome** events (e.g. "Which team will win?", "Who will b
 
 At the top of `arbitrage_scanner.py` you can tweak:
 
-- `ARB_THRESHOLD_PCT` – **minimum ROI%** to report. Currently:
-  ```python
-  ARB_THRESHOLD_PCT = 3.0  # only show opportunities with ROI > 3%
-  ```
-- `FUCTION_MATCH_THRESHOLD` – minimum fuzzy match score (0–100) for event titles.
-- `MAX_DEPTH_USDC` – maximum notional per leg to consider when computing depth.
+- `ARB_THRESHOLD_PCT` – **minimum ROI%** to report (default: `1.0`)
+- `FUZZY_MATCH_THRESHOLD` – minimum fuzzy match score (0–100) for event titles (default: `85`)
+- `MAX_DEPTH_USDC` – maximum notional per leg to consider when computing depth (default: `1000`)
+- `OPINION_RATE_LIMIT_DELAY` – delay between Opinion API calls (default: `0.07s`)
+
+### Fee Configuration
+
+- **Polymarket**: 0% trading fees
+- **Opinion.Trade**: 0-2% taker fees
+  - Formula: `topic_rate × price × (1-price)`, minimum $0.50
+  - `OPINION_BASE_TOPIC_RATE` – base fee rate (default: `0.08` / 8%)
+  - `OPINION_MIN_FEE_USD` – minimum fee per trade (default: `$0.50`)
 
 ## Installation & Usage
 
@@ -103,25 +113,38 @@ At the top of `arbitrage_scanner.py` you can tweak:
    Create a `.env` file in the project root:
 
    ```bash
-   echo "OPINION_API_KEY=your_api_key_here" > .
+   echo "OPINION_API_KEY=your_api_key_here" > .env
    ```
 
-   Or use the provided helper script (remember this file is **git‑ignored** because it may contain secrets):
-
-   ```bash
-   chmod +x setup_env.sh
-   ./setup_env.sh  # follow the prompt to enter your API key
-   ```
-
-3. **Run the scanner**
+3. **Run the scanner** (one-time scan)
 
    ```bash
    python arbitrage_scanner.py
    ```
 
-4. **Inspect results**
-   - The script prints a sorted table of all detected opportunities with `ROI % > ARB_THRESHOLD_PCT`.
-   - It also writes the same table to `arbs.csv` for further analysis.
+4. **Run the live dashboard** (auto-refreshing web UI)
+
+   ```bash
+   python live_dashboard.py
+   # Then open http://localhost:5050
+   ```
+
+   Features:
+   - Auto-refreshes every 30 seconds (configurable)
+   - Adjustable ROI threshold via web UI
+   - Shows "X seconds ago" for last update
+   - Force refresh button
+
+5. **Generate static dashboard** (after running scanner)
+
+   ```bash
+   python dashboard.py
+   # Opens dashboard.html in browser
+   ```
+
+6. **Inspect results**
+   - The scanner prints a sorted table of all detected opportunities.
+   - Results are saved to `arbs.csv` for further analysis.
 
 ## Output Columns
 
@@ -147,10 +170,23 @@ For each opportunity, the output includes:
   - `__pycache__/`, `*.pyc`
 - This repository is set up to be pushed to GitHub and does **not** track any secrets.
 
+## Mutual Exclusivity Detection
+
+Multi-outcome surebets only work when outcomes are **mutually exclusive** (exactly one wins). The scanner automatically filters out non-exclusive patterns to avoid false positives:
+
+**Rejected (non-exclusive):**
+- Nested time windows: `"March 31, 2026"`, `"June 30, 2026"` – both could pay if event happens early
+- Cumulative thresholds: `"$200M"`, `"$400M"`, `"$600M"` – higher values include lower ones
+- "By/before" dates: `"by Q1"`, `"by Q2"` – cumulative deadlines
+
+**Accepted (exclusive):**
+- Discrete choices: `"Team A"`, `"Team B"`, `"Team C"` – exactly one winner
+- Non-overlapping ranges: `"$0-$50k"`, `"$50k-$100k"` – mutually exclusive buckets
+
+See `are_outcomes_mutually_exclusive()` in `arbitrage_scanner.py` for detection logic.
+
 ## Limitations & Next Steps
 
 - The scanner currently **only detects** opportunities and prints them; it does not auto‑trade.
-- Multi‑outcome arbitrage is limited to buy‑all‑legs surebets on a single venue; more complex cross‑venue outcome‑by‑outcome hedging is possible but intentionally omitted for safety.
-- If you want to extend it to support structured products (e.g., two‑outcome baskets, conditional spreads), we can layer that on top of the existing orderbook + matching infrastructure.
-
-Happy arbing! 🧮💹
+- API rate limits can cause scans to take 4-5 minutes.
+- If you want to extend it to support structured products (e.g., two‑outcome baskets, conditional spreads), you can layer that on top of the existing orderbook + matching infrastructure.
